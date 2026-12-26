@@ -2,6 +2,13 @@
 
 A Tampermonkey userscript that adds a speedometer and flight data panel to [GeoFS](https://www.geo-fs.com/), the browser flight simulator. It works in both GeoFS 4 and GeoFS 3.9.
 
+## Two views
+
+- **Simple** (default): a small panel with speed, altitude, Mach, a size slider and the speed boost.
+- **Full:** everything below.
+
+Switch with the button at the top of the HUD. Your choice is remembered.
+
 ## Features
 
 - **Speedometer** with a dial that rescales itself, from taxiing to orbital speeds
@@ -10,7 +17,7 @@ A Tampermonkey userscript that adds a speedometer and flight data panel to [GeoF
 - **Mach number and speed regime**, from subsonic to orbital speeds
 - **Flight data:** altitude, height above ground, vertical speed, heading, pitch, bank, angle of attack, G-load, throttle, temperature and dynamic pressure
 - **Session records:** top speed, Mach, altitude and G-load
-- **Assists, each with its own switch:** attitude hold, crash guard, autopilot on any aircraft, and a speed boost that accelerates up to 12 km/s
+- **Assists, each with its own switch:** attitude hold, crash guard, autopilot on any aircraft, and a speed boost that accelerates up to 12 km/s (about 26,800 mph)
 - Drag it, resize it or collapse it. Your layout is remembered.
 
 ## Install
@@ -30,7 +37,7 @@ The SR-71 accelerates about the same in both versions; only the reading changed.
 
 - Mach uses the International Standard Atmosphere. GeoFS lets the air keep getting colder above 36,000 ft, so its own Mach gauge reads higher than the HUD at high altitude.
 - GeoFS is multiplayer. Other pilots can see you using the speed boost.
-- The assists change how the aircraft flies. Turn them all off to use the script as a display only.
+- The assists change how the aircraft flies. Crash guard and autopilot start on, and attitude hold starts off. For a display only, turn them all off in the Full view.
 
 ## Credits
 

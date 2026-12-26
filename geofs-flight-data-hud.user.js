@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GeoFS Flight Data HUD
 // @namespace    https://github.com/ribhavkaul/geofs-flight-data-hud
-// @version      37.0
-// @description  Speedometer and flight data HUD for GeoFS 3.9 and 4: true, indicated and ground speed in every common unit, Mach, altitude, attitude, G and records.
+// @version      38.0
+// @description  Speedometer and flight data HUD for GeoFS 3.9 and 4, with a small Simple view and a Full view: speed in every common unit, Mach, altitude, attitude, G and records.
 // @author       Ribhav Kaul
 // @match        https://geo-fs.com/geofs.php*
 // @match        https://*.geo-fs.com/geofs.php*
@@ -25,8 +25,8 @@
 
     // Attitude hold
     const STEER_DEADZONE = 0.02;        // control deflection that counts as steering
-    const HOLD_DELAY_S = 0.4;           // wait after steering stops before holding
-    const HOLD_FADE_S = 0.35;           // fade-in time, so the hold never yanks
+    const HOLD_DELAY_S = 0.08;          // wait after steering stops before holding
+    const HOLD_FADE_S = 0.15;           // fade-in time, so the hold never yanks
     const HOLD_DAMPING = 12;            // 1/s, how quickly rotation is stopped
     const HOLD_ALIGN = 2.4;             // 1/s, how quickly velocity follows the nose
 
@@ -75,7 +75,7 @@
     // =====================================================================
     const STORE_KEY = 'geofs_flight_data_hud';
     const settings = {
-        unit: 'mph', source: 'tas', scale: 1, left: null, top: null,
+        view: 'simple', unit: 'mph', source: 'tas', scale: 1, left: null, top: null,
         collapsed: false, openUnits: true, openFlight: true, openRecords: false, openAssists: true,
         hold: false, noCrash: true, autopilot: true
     };
@@ -86,6 +86,7 @@
         } catch (e) { /* storage unavailable or damaged: use defaults */ }
         if (!UNITS.some(u => u.id === settings.unit)) settings.unit = 'mph';
         if (!SOURCES.some(s => s.id === settings.source)) settings.source = 'tas';
+        if (settings.view !== 'full') settings.view = 'simple';
         settings.scale = clamp(Number(settings.scale) || 1, 0.5, 1.5);
     }
 
@@ -199,11 +200,7 @@
     // =====================================================================
     // Assists: attitude hold, speed boost, crash guard, autopilot
     // =====================================================================
-    const STEERING_KEYS = new Set([
-        'KeyA', 'KeyD', 'KeyW', 'KeyS', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
-        'Numpad4', 'Numpad6', 'Numpad8', 'Numpad2'
-    ]);
-    const heldKeys = new Set();
+    const STEERING_ACTIONS = ['left', 'right', 'up', 'down', 'rudderLeft', 'rudderRight'];
     const boost = { mode: 'off', speed: 0, entrySpeed: 0 };
     let holdStrength = 0;
     let secondsSinceSteer = 0;
@@ -213,16 +210,20 @@
     let lastGoodPlace = null;           // [latitude, longitude, altitude in m, heading]
     let guarded = null;                 // aircraft whose limits are currently changed
 
-    function trackKeys() {
-        window.addEventListener('keydown', e => { if (STEERING_KEYS.has(e.code)) heldKeys.add(e.code); }, true);
-        window.addEventListener('keyup', e => heldKeys.delete(e.code), true);
-        window.addEventListener('blur', () => heldKeys.clear());
+    function isSteering() {
+        const c = window.controls || {};
+        const states = c.states || {};
+        if (STEERING_ACTIONS.some(action => states[action])) return true;
+        // After a key is released, 3.9 leaves the control where it was and 4 eases it
+        // back slowly, so in keyboard mode only pressed keys count as steering.
+        if (c.mode === 'keyboard') return false;
+        return ['roll', 'pitch', 'yaw'].some(axis => Math.abs(num(c[axis], 0)) > STEER_DEADZONE);
     }
 
-    function isSteering() {
-        if (heldKeys.size > 0) return true;
+    // Clears leftover keyboard deflection, so the aircraft doesn't lurch when the hold ends.
+    function centerKeyboardControls() {
         const c = window.controls;
-        return !!c && ['roll', 'pitch', 'yaw'].some(axis => Math.abs(num(c[axis], 0)) > STEER_DEADZONE);
+        if (c && c.mode === 'keyboard') c.roll = c.rawPitch = c.yaw = 0;
     }
 
     function applyLimits(ac) {
@@ -351,6 +352,7 @@
         holdStrength = holdAllowed ? Math.min(1, holdStrength + dt / HOLD_FADE_S) : 0;
         setResponse(body, 1, 1 - holdStrength);
         if (holdStrength === 0) return;
+        centerKeyboardControls();
 
         const keep = Math.exp(-HOLD_DAMPING * holdStrength * dt);
         write3(spin, spin[0] * keep, spin[1] * keep, spin[2] * keep);
@@ -383,8 +385,11 @@
             user-select: none; -webkit-user-select: none; overflow: hidden; color-scheme: dark; }
         #${HUD_ID} * { box-sizing: border-box; }
         #${HUD_ID} .fdh-head { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 12px; cursor: move;
-            touch-action: none; border-bottom: 1px solid rgba(148, 163, 184, .18); font-weight: 700; letter-spacing: .08em; }
-        #${HUD_ID} .fdh-head small { color: #94a3b8; font-weight: 400; letter-spacing: 0; margin-right: auto; }
+            touch-action: none; border-bottom: 1px solid rgba(148, 163, 184, .18); font-weight: 700; letter-spacing: .08em;
+            white-space: nowrap; }
+        #${HUD_ID} .fdh-head small { color: #94a3b8; font-weight: 400; letter-spacing: 0; }
+        #${HUD_ID} .fdh-head [data-act="view"] { margin-left: auto; font-weight: 400; letter-spacing: 0; font-size: 10px; }
+        #${HUD_ID}.fdh-simple .fdh-head small { display: none; }
         #${HUD_ID} button { font: inherit; color: #cbd5e1; background: rgba(148, 163, 184, .12); cursor: pointer;
             border: 1px solid rgba(148, 163, 184, .25); border-radius: 6px; padding: 2px 8px; touch-action: manipulation; }
         #${HUD_ID} button:hover { background: rgba(148, 163, 184, .24); }
@@ -409,7 +414,22 @@
         #${HUD_ID} label { display: flex; align-items: center; gap: 8px; color: #94a3b8; }
         #${HUD_ID} input[type=range] { flex: 1; min-width: 0; accent-color: #38bdf8; }
         #${HUD_ID} .fdh-body { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-        #${HUD_ID}.fdh-collapsed .fdh-body { display: none; }
+        #${HUD_ID}.fdh-simple { width: 210px; }
+        #${HUD_ID}.fdh-simple .fdh-body, #${HUD_ID}:not(.fdh-simple) .fdh-mini { display: none; }
+        #${HUD_ID} .fdh-mini { padding: 8px 14px 11px; }
+        #${HUD_ID} .fdh-mini small { display: block; color: #94a3b8; font-size: 10px; }
+        #${HUD_ID} .fdh-mini b { font-size: 20px; line-height: 1.2; }
+        #${HUD_ID} .fdh-mini p { margin: 0 0 5px; }
+        #${HUD_ID} .fdh-mini .fdh-speed { display: flex; justify-content: space-between; align-items: flex-end; }
+        #${HUD_ID} .fdh-mini .fdh-speed button { font-size: 10px; font-weight: 700; color: #38bdf8; }
+        #${HUD_ID} .fdh-mini .fdh-tools { border-top: 1px solid rgba(148, 163, 184, .18); margin-top: 7px; padding-top: 7px; }
+        #${HUD_ID} .fdh-mini label { justify-content: space-between; font-size: 10px; }
+        #${HUD_ID} .fdh-mini label b { font-size: 10px; font-weight: 400; }
+        #${HUD_ID} .fdh-mini input { display: block; width: 100%; margin: 3px 0 8px; }
+        #${HUD_ID} .fdh-mini .fdh-boost { width: 100%; padding: 5px; font-size: 10px; font-weight: 700;
+            background: #0369a1; border-color: #38bdf8; color: #fff; }
+        #${HUD_ID} .fdh-mini .fdh-boost[aria-pressed="true"] { background: #b91c1c; border-color: #f87171; }
+        #${HUD_ID}.fdh-collapsed .fdh-body, #${HUD_ID}.fdh-collapsed .fdh-mini { display: none; }
         #${HUD_ID}.fdh-collapsed .fdh-head { border-bottom: 0; }
     `;
 
@@ -465,8 +485,20 @@
         const root = document.createElement('div');
         root.id = HUD_ID;
         root.innerHTML = `
-            <div class="fdh-head"><span>FLIGHT DATA</span><small>GeoFS ${gameVersion().replace(/[^\w.]/g, '')}</small>
+            <div class="fdh-head"><span>FLIGHT DATA</span><small title="GeoFS version">v${gameVersion().replace(/[^\w.]/g, '')}</small>
+                <button data-act="view" title="Switch between the Simple and Full views"></button>
                 <button data-act="collapse" aria-label="Collapse or expand the HUD"></button></div>
+            <div class="fdh-mini">
+                <p class="fdh-speed"><span><small>SPEED</small><b data-out="sSpeed" style="color:#4ade80">0</b></span>
+                    <button data-act="unit" title="Change the unit" data-out="sUnit"></button></p>
+                <p><small>ALTITUDE</small><b data-out="sAlt" style="color:#facc15">0</b> FT</p>
+                <p><small>SPEED REGIME</small><b data-out="sMach" style="color:#fb7185">MACH 0.00</b><small data-out="sRegime"></small></p>
+                <div class="fdh-tools">
+                    <label>HUD SCALE <b data-out="sScale"></b></label>
+                    <input type="range" min="0.5" max="1.5" step="0.05" value="${settings.scale}" aria-label="HUD scale">
+                    <button class="fdh-boost" data-act="boost" title="Keeps accelerating, up to 12 km/s, until you switch it off">SPEED BOOST: <b data-boost style="font-size:10px"></b></button>
+                </div>
+            </div>
             <div class="fdh-body">
                 <div class="fdh-top">
                     ${dialMarkup()}
@@ -493,7 +525,7 @@
                     <button data-toggle="hold" title="Holds the nose steady when you stop steering"><span>Attitude hold</span><b></b></button>
                     <button data-toggle="noCrash" title="Ignores crashes"><span>Crash guard</span><b></b></button>
                     <button data-toggle="autopilot" title="Enables autopilot on aircraft that lack it"><span>Autopilot anywhere</span><b></b></button>
-                    <button class="fdh-boost" data-act="boost" title="Keeps accelerating, up to 12 km/s, until you switch it off"><span>Speed boost</span><b></b></button>
+                    <button class="fdh-boost" data-act="boost" title="Keeps accelerating, up to 12 km/s, until you switch it off"><span>Speed boost</span><b data-boost></b></button>
                     <label>Size <input type="range" min="0.5" max="1.5" step="0.05" value="${settings.scale}" aria-label="HUD size"><b data-out="scale"></b></label>
                 </div>`)}
             </div>`;
@@ -501,13 +533,15 @@
 
         ui.root = root;
         ui.arc = root.querySelector('[data-el="arc"]');
+        ui.boost = [...root.querySelectorAll('[data-boost]')];
+        ui.sliders = [...root.querySelectorAll('input[type=range]')];
         ui.ticks = [...root.querySelectorAll('[data-tick]')];
         ui.out = {};
         root.querySelectorAll('[data-out]').forEach(el => { ui.out[el.dataset.out] = el; });
 
         wireHud(root);
-        applyLayout();
         refreshButtons();
+        applyLayout();
     }
 
     // Only touches the page when the text really changed.
@@ -521,18 +555,24 @@
         const root = ui.root;
         root.style.transform = `scale(${settings.scale})`;
         const header = root.querySelector('.fdh-head').getBoundingClientRect();
-        const wantedLeft = settings.left === null ? window.innerWidth - 248 * settings.scale - 90 : settings.left;
+        const wantedLeft = settings.left === null ? window.innerWidth - header.width - 90 : settings.left;
         const wantedTop = settings.top === null ? 60 : settings.top;
         root.style.left = clamp(wantedLeft, 0, Math.max(0, window.innerWidth - header.width)) + 'px';
         root.style.top = clamp(wantedTop, 0, Math.max(0, window.innerHeight - header.height)) + 'px';
         const room = window.innerHeight - parseFloat(root.style.top) - header.height - 10;
         root.querySelector('.fdh-body').style.maxHeight = Math.max(120, room / settings.scale) + 'px';
-        setText('scale', Math.round(settings.scale * 100) + '%');
+        const percent = Math.round(settings.scale * 100) + '%';
+        setText('scale', percent);
+        setText('sScale', percent);
+        ui.sliders.forEach(slider => { slider.value = settings.scale; });
     }
 
     function refreshButtons() {
         const root = ui.root;
+        const simple = settings.view === 'simple';
         root.classList.toggle('fdh-collapsed', settings.collapsed);
+        root.classList.toggle('fdh-simple', simple);
+        root.querySelector('[data-act="view"]').textContent = simple ? 'Full' : 'Simple';
         root.querySelector('[data-act="collapse"]').textContent = settings.collapsed ? '+' : '\u2013';
         root.querySelectorAll('[data-source]').forEach(b => b.setAttribute('aria-pressed', b.dataset.source === settings.source));
         root.querySelectorAll('[data-toggle]').forEach(b => {
@@ -541,7 +581,9 @@
             b.lastElementChild.textContent = on ? 'ON' : 'OFF';
         });
         UNITS.forEach(u => root.querySelector('#fdh-c-u-' + u.id).classList.toggle('fdh-on', u.id === settings.unit));
-        setText('unitButton', UNITS.find(u => u.id === settings.unit).label);
+        const unitLabel = UNITS.find(u => u.id === settings.unit).label;
+        setText('unitButton', unitLabel);
+        setText('sUnit', unitLabel);
         dialRange = 0;
     }
 
@@ -553,11 +595,16 @@
             if (source) settings.source = source;
             if (toggle) settings[toggle] = !settings[toggle];
             if (act === 'collapse') settings.collapsed = !settings.collapsed;
-            if (act === 'unit') settings.unit = UNITS[(UNITS.findIndex(u => u.id === settings.unit) + 1) % UNITS.length].id;
+            if (act === 'view') settings.view = settings.view === 'simple' ? 'full' : 'simple';
+            if (act === 'unit') {
+                const choices = settings.view === 'simple' ? UNITS.slice(0, 4) : UNITS;
+                settings.unit = choices[(choices.findIndex(u => u.id === settings.unit) + 1) % choices.length].id;
+            }
             if (act === 'reset') Object.assign(records, { tas: 0, mach: 0, altM: -Infinity, g: 0 });
             if (act === 'boost') { if (boost.mode === 'on') stopBoost(); else startBoost(); }
             saveSettings();
             refreshButtons();
+            if (act === 'view' || act === 'collapse') applyLayout();
             button.blur(); // so Space and Enter go back to flying
         });
 
@@ -566,9 +613,10 @@
             saveSettings();
         }));
 
-        const slider = root.querySelector('input[type=range]');
-        slider.addEventListener('input', () => { settings.scale = Number(slider.value); applyLayout(); });
-        slider.addEventListener('change', () => { saveSettings(); slider.blur(); });
+        ui.sliders.forEach(slider => {
+            slider.addEventListener('input', () => { settings.scale = Number(slider.value); applyLayout(); });
+            slider.addEventListener('change', () => { saveSettings(); slider.blur(); });
+        });
 
         // Keep clicks and scrolling on the HUD from also moving the game camera.
         ['mousedown', 'touchstart', 'wheel', 'dblclick'].forEach(type =>
@@ -613,10 +661,31 @@
         });
     }
 
+    function regimeFor(mach) { return REGIMES.find(r => mach < r.below) || REGIMES[REGIMES.length - 1]; }
+
+    function drawSimple(d) {
+        const unit = UNITS.find(u => u.id === settings.unit);
+        const regime = regimeFor(d.mach);
+        setText('sSpeed', formatNumber(inUnit(d.tas, unit, d.altM)));
+        setText('sAlt', formatNumber(d.altM * M_TO_FT, 0));
+        setText('sMach', 'MACH ' + formatNumber(d.mach, 2));
+        setText('sRegime', regime.label.toUpperCase());
+        ui.out.sRegime.style.color = regime.color;
+        drawBoost();
+    }
+
+    function drawBoost() {
+        const label = boost.mode === 'on' ? 'ON' : boost.mode === 'braking' ? 'SLOWING' : 'OFF';
+        ui.boost.forEach(el => {
+            if (el.textContent !== label) el.textContent = label;
+            el.closest('button').setAttribute('aria-pressed', boost.mode !== 'off');
+        });
+    }
+
     function drawFast(d) {
         const unit = UNITS.find(u => u.id === settings.unit);
         const speed = inUnit(d[settings.source], unit, d.altM);
-        const regime = REGIMES.find(r => d.mach < r.below) || REGIMES[REGIMES.length - 1];
+        const regime = regimeFor(d.mach);
 
         pickDialRange(speed);
         ui.arc.setAttribute('stroke-dasharray', `${(clamp(speed / dialRange, 0, 1) * 100).toFixed(2)} 200`);
@@ -653,10 +722,7 @@
         setText('rAlt', formatNumber(records.altM * M_TO_FT, 0));
         setText('rG', formatNumber(records.g, 2));
 
-        const button = ui.root.querySelector('[data-act="boost"]');
-        const label = boost.mode === 'on' ? 'ON' : boost.mode === 'braking' ? 'SLOWING' : 'OFF';
-        if (button.lastElementChild.textContent !== label) button.lastElementChild.textContent = label;
-        button.setAttribute('aria-pressed', boost.mode !== 'off');
+        drawBoost();
     }
 
     function frame() {
@@ -674,6 +740,7 @@
                 if (Number.isFinite(d.g)) records.g = Math.max(records.g, d.g);
             }
             if (settings.collapsed) return;
+            if (settings.view === 'simple') { drawSimple(d); return; }
             drawFast(d);
             const now = performance.now();
             if (now - lastSlowUpdate > 100) { lastSlowUpdate = now; drawSlow(d); }
@@ -692,7 +759,6 @@
             return;
         }
         loadSettings();
-        trackKeys();
         buildHud();
         try { sim().api.addFrameCallback(physicsStep); } catch (e) { /* frame() covers for it */ }
         requestAnimationFrame(frame);
