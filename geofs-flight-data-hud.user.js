@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GeoFS Flight Data HUD
 // @namespace    https://github.com/ribhavkaul/geofs-flight-data-hud
-// @version      38.0
+// @version      38.1
 // @description  Speedometer and flight data HUD for GeoFS 3.9 and 4, with a small Simple view and a Full view: speed in every common unit, Mach, altitude, attitude, G and records.
 // @author       Ribhav Kaul
 // @match        https://geo-fs.com/geofs.php*
@@ -115,7 +115,7 @@
             else if (abs < 10) decimals = 2;
             else decimals = 0;
         }
-        const text = n.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+        const text = n.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals, useGrouping: false });
         return /^-0(\.0+)?$/.test(text) ? text.slice(1) : text;
     }
 
