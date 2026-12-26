@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GeoFS Flight Data HUD
 // @namespace    https://github.com/ribhavkaul/geofs-flight-data-hud
-// @version      38.1
+// @version      38.2
 // @description  Speedometer and flight data HUD for GeoFS 3.9 and 4, with a small Simple view and a Full view: speed in every common unit, Mach, altitude, attitude, G and records.
 // @author       Ribhav Kaul
 // @match        https://geo-fs.com/geofs.php*
@@ -60,6 +60,12 @@
         { id: 'gs', label: 'GROUND', title: 'Ground speed: horizontal speed over the ground' }
     ];
 
+    const TEMP_UNITS = [ // convert from kelvin
+        { id: 'C', suffix: '\u00b0C', from: k => k - 273.15 },
+        { id: 'F', suffix: '\u00b0F', from: k => (k - 273.15) * 1.8 + 32 },
+        { id: 'K', suffix: ' K', from: k => k }
+    ];
+
     const REGIMES = [
         { below: 0.3, label: 'Subsonic (low)', color: '#22d3ee' },
         { below: 0.8, label: 'Subsonic', color: '#38bdf8' },
@@ -75,7 +81,7 @@
     // =====================================================================
     const STORE_KEY = 'geofs_flight_data_hud';
     const settings = {
-        view: 'simple', unit: 'mph', source: 'tas', scale: 1, left: null, top: null,
+        view: 'simple', unit: 'mph', tempUnit: 'C', source: 'tas', scale: 1, left: null, top: null,
         collapsed: false, openUnits: true, openFlight: true, openRecords: false, openAssists: true,
         hold: false, noCrash: true, autopilot: true
     };
@@ -87,6 +93,7 @@
         if (!UNITS.some(u => u.id === settings.unit)) settings.unit = 'mph';
         if (!SOURCES.some(s => s.id === settings.source)) settings.source = 'tas';
         if (settings.view !== 'full') settings.view = 'simple';
+        if (!TEMP_UNITS.some(t => t.id === settings.tempUnit)) settings.tempUnit = 'C';
         settings.scale = clamp(Number(settings.scale) || 1, 0.5, 1.5);
     }
 
@@ -408,6 +415,7 @@
         #${HUD_ID} .fdh-cell span { color: #94a3b8; }
         #${HUD_ID} .fdh-cell.fdh-on span, #${HUD_ID} .fdh-cell.fdh-on b { color: #7dd3fc; }
         #${HUD_ID} .fdh-cell b { font-weight: 600; }
+        #${HUD_ID} .fdh-inline { padding: 0 5px; margin-right: -6px; border-radius: 4px; font-weight: 600; line-height: 1.25; color: #7dd3fc; }
         #${HUD_ID} .fdh-stack { display: grid; gap: 4px; padding-bottom: 8px; }
         #${HUD_ID} .fdh-stack button { display: flex; justify-content: space-between; width: 100%; }
         #${HUD_ID} .fdh-boost[aria-pressed="true"] { background: #b91c1c; border-color: #f87171; }
@@ -515,7 +523,7 @@
                     ${cell('hdg', 'HEADING')}${cell('pitch', 'PITCH')}
                     ${cell('bank', 'BANK')}${cell('aoa', 'AOA', 'Angle of attack')}
                     ${cell('g', 'G-LOAD')}${cell('thr', 'THROTTLE')}
-                    ${cell('temp', 'TEMP', 'Standard-atmosphere temperature, used for Mach')}${cell('q', 'Q KPA', 'Dynamic pressure')}
+                    <div class="fdh-cell" title="Standard-atmosphere temperature, used for Mach. Click the value to change the unit."><span>TEMP</span><button class="fdh-inline" data-act="temp" data-out="temp">--</button></div>${cell('q', 'Q KPA', 'Dynamic pressure')}
                 </div>`)}
                 ${section('openRecords', 'SESSION RECORDS', `<div class="fdh-grid">
                     ${cell('rSpeed', 'SPEED', 'Highest true airspeed, in the main unit')}${cell('rMach', 'MACH')}
@@ -599,6 +607,10 @@
             if (act === 'unit') {
                 const choices = settings.view === 'simple' ? UNITS.slice(0, 4) : UNITS;
                 settings.unit = choices[(choices.findIndex(u => u.id === settings.unit) + 1) % choices.length].id;
+            }
+            if (act === 'temp') {
+                settings.tempUnit = TEMP_UNITS[(TEMP_UNITS.findIndex(t => t.id === settings.tempUnit) + 1) % TEMP_UNITS.length].id;
+                lastSlowUpdate = 0;
             }
             if (act === 'reset') Object.assign(records, { tas: 0, mach: 0, altM: -Infinity, g: 0 });
             if (act === 'boost') { if (boost.mode === 'on') stopBoost(); else startBoost(); }
@@ -713,7 +725,8 @@
         setText('aoa', degrees(d.aoa, 1));
         setText('g', formatNumber(d.g, 2));
         setText('thr', Number.isFinite(d.throttle) ? Math.round(d.throttle * 100) + '%' : '--');
-        setText('temp', formatNumber(isaTemperature(d.altM) - 273.15, 0) + '\u00b0C');
+        const temp = TEMP_UNITS.find(t => t.id === settings.tempUnit);
+        setText('temp', formatNumber(temp.from(isaTemperature(d.altM)), 0) + temp.suffix);
         setText('q', formatNumber(d.dynamicPressure / 1000, 1));
 
         const unit = UNITS.find(u => u.id === settings.unit);
