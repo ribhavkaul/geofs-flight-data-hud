@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GeoFS Flight Data HUD
 // @namespace    https://github.com/ribhavkaul/geofs-flight-data-hud
-// @version      38.2
+// @version      38.3
 // @description  Speedometer and flight data HUD for GeoFS 3.9 and 4, with a small Simple view and a Full view: speed in every common unit, Mach, altitude, attitude, G and records.
 // @author       Ribhav Kaul
 // @match        https://geo-fs.com/geofs.php*
@@ -33,8 +33,10 @@
     // Speed boost
     const BOOST_GROWTH = 0.35;          // speed gain per second (e^0.35, about +42%)
     const BOOST_MIN_MS = 250;
-    const BOOST_MAX_MS = 12000;         // above escape velocity; the sim breaks down past this
+    const BOOST_REACH_S = 8;            // a target speed is reached in about this long, or sooner
     const BOOST_BRAKE = 2.5;            // 1/s, how quickly speed drops when switched off
+    const BOOST_BRAKE_S = 4;            // slowing down takes about this long at most
+    const NUMBER_LIMIT_MS = 1e150;      // JavaScript overflows when GeoFS squares anything larger
     const BOOST_FLOOR_M = 150;          // levels off at this height instead of hitting the ground
 
     // Not quite zero: GeoFS divides by these when something touches the ground.
@@ -82,6 +84,7 @@
     const STORE_KEY = 'geofs_flight_data_hud';
     const settings = {
         view: 'simple', unit: 'mph', tempUnit: 'C', source: 'tas', scale: 1, left: null, top: null,
+        target: null, // boost target: { value, unit }, or null for no limit
         collapsed: false, openUnits: true, openFlight: true, openRecords: false, openAssists: true,
         hold: false, noCrash: true, autopilot: true
     };
@@ -94,6 +97,8 @@
         if (!SOURCES.some(s => s.id === settings.source)) settings.source = 'tas';
         if (settings.view !== 'full') settings.view = 'simple';
         if (!TEMP_UNITS.some(t => t.id === settings.tempUnit)) settings.tempUnit = 'C';
+        const t = settings.target;
+        if (!t || !(t.value > 0) || !Number.isFinite(t.value) || !UNITS.some(u => u.id === t.unit)) settings.target = null;
         settings.scale = clamp(Number(settings.scale) || 1, 0.5, 1.5);
     }
 
@@ -115,6 +120,7 @@
     function formatNumber(n, decimals) {
         if (!Number.isFinite(n)) return '--';
         const abs = Math.abs(n);
+        if (abs >= 1e12) return n.toExponential(2).replace('e+', 'e');
         if (abs >= 1e7) return (n / 1e6).toFixed(1) + 'M';
         if (decimals === undefined) {
             if (abs === 0) decimals = 0;
@@ -208,7 +214,7 @@
     // Assists: attitude hold, speed boost, crash guard, autopilot
     // =====================================================================
     const STEERING_ACTIONS = ['left', 'right', 'up', 'down', 'rudderLeft', 'rudderRight'];
-    const boost = { mode: 'off', speed: 0, entrySpeed: 0 };
+    const boost = { mode: 'off', speed: 0, entrySpeed: 0, target: null, rate: 0 };
     let holdStrength = 0;
     let secondsSinceSteer = 0;
     let lastPhysicsTime = 0;
@@ -274,16 +280,45 @@
         if (linear === 1 && angular === 1) response = null;
     }
 
+    // The speed boost aims for, in m/s, or Infinity when no target is set.
+    function targetSpeed() {
+        const t = settings.target;
+        if (!t) return Infinity;
+        const unit = UNITS.find(u => u.id === t.unit);
+        const ac = aircraft();
+        const altM = num(ac && ac.llaLocation && ac.llaLocation[2], 0);
+        return unit.factor === null ? t.value * speedOfSound(altM) : t.value / unit.factor;
+    }
+
+    // Moves the boost speed toward the target, up or down, then holds it there.
+    function approachTarget(dt) {
+        const target = Math.min(targetSpeed(), NUMBER_LIMIT_MS);
+        if (target !== boost.target) {
+            boost.target = target;
+            const steps = settings.target ? Math.abs(Math.log(target / boost.speed)) : 0;
+            boost.rate = Math.max(BOOST_GROWTH, steps / BOOST_REACH_S);
+        }
+        const step = Math.exp(boost.rate * dt);
+        const next = boost.speed < target ? Math.min(target, boost.speed * step) : Math.max(target, boost.speed / step);
+        if (Number.isFinite(next)) boost.speed = next;
+    }
+
     function startBoost() {
         const ac = aircraft();
         if (!ac || !ac.rigidBody || !finite3(ac.rigidBody.v_linearVelocity)) return;
         const speed = length3(ac.rigidBody.v_linearVelocity);
         if (boost.mode === 'off') boost.entrySpeed = Math.max(speed, BOOST_MIN_MS);
-        boost.speed = Math.max(speed, BOOST_MIN_MS);
+        boost.speed = Math.max(speed, Math.min(BOOST_MIN_MS, targetSpeed()));
+        boost.target = null;
         boost.mode = 'on';
     }
 
-    function stopBoost() { if (boost.mode === 'on') boost.mode = 'braking'; }
+    function stopBoost() {
+        if (boost.mode !== 'on') return;
+        boost.entrySpeed = Math.min(boost.entrySpeed, boost.speed); // never speeds up to stop
+        boost.rate = Math.max(BOOST_BRAKE, Math.log(boost.speed / boost.entrySpeed) / BOOST_BRAKE_S);
+        boost.mode = 'braking';
+    }
 
     function physicsStep() {
         const now = performance.now();
@@ -330,13 +365,17 @@
 
         if (boost.mode !== 'off') {
             if (boost.mode === 'on') {
-                boost.speed = Math.min(BOOST_MAX_MS, boost.speed * Math.exp(BOOST_GROWTH * dt));
+                approachTarget(dt);
             } else {
-                boost.speed = Math.max(boost.entrySpeed, boost.speed * Math.exp(-BOOST_BRAKE * dt));
+                boost.speed = Math.max(boost.entrySpeed, boost.speed * Math.exp(-boost.rate * dt));
             }
             const aglM = num(((sim().animation || {}).values || {}).haglFeet, Infinity) * FT_TO_M;
-            const climb = Math.max(nose[2] * boost.speed, BOOST_FLOOR_M - aglM);
-            write3(velocity, nose[0] * boost.speed, nose[1] * boost.speed, climb);
+            const climb = Math.min(Math.max(nose[2] * boost.speed, BOOST_FLOOR_M - aglM), boost.speed);
+            // When levelled off, the rest of the speed goes forward so the total stays the same.
+            const slope = climb / boost.speed;
+            const level = Math.hypot(nose[0], nose[1]);
+            const forward = level > 1e-6 ? Math.sqrt(1 - slope * slope) / level * boost.speed : 0;
+            write3(velocity, nose[0] * forward, nose[1] * forward, climb);
 
             // Air forces are enormous at these speeds, so ignore them and steer directly.
             setResponse(body, 0, 0);
@@ -430,10 +469,17 @@
         #${HUD_ID} .fdh-mini p { margin: 0 0 5px; }
         #${HUD_ID} .fdh-mini .fdh-speed { display: flex; justify-content: space-between; align-items: flex-end; }
         #${HUD_ID} .fdh-mini .fdh-speed button { font-size: 10px; font-weight: 700; color: #38bdf8; }
+        #${HUD_ID} .fdh-mini .fdh-speed button[data-act="temp"] { font-size: 13px; padding: 1px 6px; }
         #${HUD_ID} .fdh-mini .fdh-tools { border-top: 1px solid rgba(148, 163, 184, .18); margin-top: 7px; padding-top: 7px; }
+        #${HUD_ID} .fdh-target { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: #94a3b8; }
+        #${HUD_ID} .fdh-target input { flex: 1; min-width: 0; width: 60px; margin: 0; padding: 2px 6px; font: inherit; text-align: right;
+            color: #f8fafc; background: rgba(148, 163, 184, .12); border: 1px solid rgba(148, 163, 184, .35); border-radius: 5px;
+            user-select: text; -webkit-user-select: text; }
+        #${HUD_ID} .fdh-target input:focus { outline: 2px solid #38bdf8; outline-offset: 0; }
+        #${HUD_ID} .fdh-mini .fdh-target { font-size: 10px; margin-bottom: 7px; }
         #${HUD_ID} .fdh-mini label { justify-content: space-between; font-size: 10px; }
         #${HUD_ID} .fdh-mini label b { font-size: 10px; font-weight: 400; }
-        #${HUD_ID} .fdh-mini input { display: block; width: 100%; margin: 3px 0 8px; }
+        #${HUD_ID} .fdh-mini input[type=range] { display: block; width: 100%; margin: 3px 0 8px; }
         #${HUD_ID} .fdh-mini .fdh-boost { width: 100%; padding: 5px; font-size: 10px; font-weight: 700;
             background: #0369a1; border-color: #38bdf8; color: #fff; }
         #${HUD_ID} .fdh-mini .fdh-boost[aria-pressed="true"] { background: #b91c1c; border-color: #f87171; }
@@ -499,12 +545,14 @@
             <div class="fdh-mini">
                 <p class="fdh-speed"><span><small>SPEED</small><b data-out="sSpeed" style="color:#4ade80">0</b></span>
                     <button data-act="unit" title="Change the unit" data-out="sUnit"></button></p>
-                <p><small>ALTITUDE</small><b data-out="sAlt" style="color:#facc15">0</b> FT</p>
+                <p class="fdh-speed"><span><small>ALTITUDE</small><b data-out="sAlt" style="color:#facc15">0</b> FT</span>
+                    <span><small>TEMP</small><button data-act="temp" title="Change the temperature unit" data-out="sTemp">--</button></span></p>
                 <p><small>SPEED REGIME</small><b data-out="sMach" style="color:#fb7185">MACH 0.00</b><small data-out="sRegime"></small></p>
                 <div class="fdh-tools">
                     <label>HUD SCALE <b data-out="sScale"></b></label>
                     <input type="range" min="0.5" max="1.5" step="0.05" value="${settings.scale}" aria-label="HUD scale">
-                    <button class="fdh-boost" data-act="boost" title="Keeps accelerating, up to 12 km/s, until you switch it off">SPEED BOOST: <b data-boost style="font-size:10px"></b></button>
+                    <div class="fdh-target" title="Speed the boost climbs to and holds. Leave it empty for no limit."><span>TARGET</span><input type="text" inputmode="decimal" data-target placeholder="no limit" aria-label="Target speed"><span data-target-unit></span></div>
+                    <button class="fdh-boost" data-act="boost" title="Accelerates to the target speed, or without limit if none is set">SPEED BOOST: <b data-boost style="font-size:10px"></b></button>
                 </div>
             </div>
             <div class="fdh-body">
@@ -533,7 +581,8 @@
                     <button data-toggle="hold" title="Holds the nose steady when you stop steering"><span>Attitude hold</span><b></b></button>
                     <button data-toggle="noCrash" title="Ignores crashes"><span>Crash guard</span><b></b></button>
                     <button data-toggle="autopilot" title="Enables autopilot on aircraft that lack it"><span>Autopilot anywhere</span><b></b></button>
-                    <button class="fdh-boost" data-act="boost" title="Keeps accelerating, up to 12 km/s, until you switch it off"><span>Speed boost</span><b data-boost></b></button>
+                    <div class="fdh-target" title="Speed the boost climbs to and holds. Leave it empty for no limit."><span>Target speed</span><input type="text" inputmode="decimal" data-target placeholder="no limit" aria-label="Target speed"><span data-target-unit></span></div>
+                    <button class="fdh-boost" data-act="boost" title="Accelerates to the target speed, or without limit if none is set"><span>Speed boost</span><b data-boost></b></button>
                     <label>Size <input type="range" min="0.5" max="1.5" step="0.05" value="${settings.scale}" aria-label="HUD size"><b data-out="scale"></b></label>
                 </div>`)}
             </div>`;
@@ -541,6 +590,8 @@
 
         ui.root = root;
         ui.arc = root.querySelector('[data-el="arc"]');
+        ui.targets = [...root.querySelectorAll('[data-target]')];
+        ui.targetUnits = [...root.querySelectorAll('[data-target-unit]')];
         ui.boost = [...root.querySelectorAll('[data-boost]')];
         ui.sliders = [...root.querySelectorAll('input[type=range]')];
         ui.ticks = [...root.querySelectorAll('[data-tick]')];
@@ -592,10 +643,50 @@
         const unitLabel = UNITS.find(u => u.id === settings.unit).label;
         setText('unitButton', unitLabel);
         setText('sUnit', unitLabel);
+        ui.targetUnits.forEach(el => { el.textContent = unitLabel; });
+        showTarget();
         dialRange = 0;
     }
 
+    function altitudeNow() { return num(aircraft() && aircraft().llaLocation && aircraft().llaLocation[2], 0); }
+
+    // Shows the target in the current unit. The typed value is kept, so changing units loses nothing.
+    function showTarget() {
+        const t = settings.target;
+        let text = '';
+        if (t) {
+            const unit = UNITS.find(u => u.id === settings.unit);
+            const value = t.unit === settings.unit ? t.value : inUnit(targetSpeed(), unit, altitudeNow());
+            text = String(t.unit === settings.unit ? value : +value.toPrecision(6));
+        }
+        ui.targets.forEach(input => { if (input !== document.activeElement) input.value = text; });
+    }
+
+    function wireTarget(input) {
+        // Typing here must not also fly the plane.
+        ['keydown', 'keyup', 'keypress'].forEach(type => input.addEventListener(type, e => {
+            e.stopPropagation();
+            if (type === 'keydown' && (e.key === 'Enter' || e.key === 'Escape')) {
+                if (e.key === 'Escape') input.dataset.cancel = '1';
+                input.blur();
+            }
+        }));
+        input.addEventListener('blur', () => {
+            const text = input.value.replace(/[\s,]/g, '');
+            const value = Number(text);
+            if (!input.dataset.cancel) {
+                if (text === '' || value === 0) settings.target = null;
+                else if (value > 0 && Number.isFinite(value) && text !== input.dataset.before) settings.target = { value, unit: settings.unit };
+                saveSettings();
+            }
+            delete input.dataset.cancel;
+            showTarget();
+        });
+        input.addEventListener('focus', () => { input.dataset.before = input.value; input.select(); });
+    }
+
     function wireHud(root) {
+        ui.targets.forEach(wireTarget);
         root.addEventListener('click', e => {
             const button = e.target.closest('button');
             if (!button) return;
@@ -680,6 +771,8 @@
         const regime = regimeFor(d.mach);
         setText('sSpeed', formatNumber(inUnit(d.tas, unit, d.altM)));
         setText('sAlt', formatNumber(d.altM * M_TO_FT, 0));
+        const temp = TEMP_UNITS.find(t => t.id === settings.tempUnit);
+        setText('sTemp', formatNumber(temp.from(isaTemperature(d.altM)), 0) + temp.suffix);
         setText('sMach', 'MACH ' + formatNumber(d.mach, 2));
         setText('sRegime', regime.label.toUpperCase());
         ui.out.sRegime.style.color = regime.color;

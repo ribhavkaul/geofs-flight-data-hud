@@ -4,7 +4,7 @@ A Tampermonkey userscript that adds a speedometer and flight data panel to [GeoF
 
 ## Two views
 
-- **Simple** (default): a small panel with speed, altitude, Mach, a size slider and the speed boost.
+- **Simple** (default): a small panel with speed, altitude, temperature, Mach, a size slider and the speed boost.
 - **Full:** everything below.
 
 Switch with the button at the top of the HUD. Your choice is remembered.
@@ -17,7 +17,7 @@ Switch with the button at the top of the HUD. Your choice is remembered.
 - **Mach number and speed regime**, from subsonic to orbital speeds
 - **Flight data:** altitude, height above ground, vertical speed, heading, pitch, bank, angle of attack, G-load, throttle, temperature (°C, °F or K) and dynamic pressure
 - **Session records:** top speed, Mach, altitude and G-load
-- **Assists, each with its own switch:** attitude hold, crash guard, autopilot on any aircraft, and a speed boost that accelerates up to 12 km/s (about 26,800 mph)
+- **Assists, each with its own switch:** attitude hold, crash guard, autopilot on any aircraft, and a speed boost that climbs to any target speed you type and holds it, or keeps accelerating if you leave the target empty
 - Drag it, resize it or collapse it. Your layout is remembered.
 
 ## Install
